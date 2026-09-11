@@ -7,6 +7,8 @@ import com.safiraenergia.mercadospot.models.Rol;
 import com.safiraenergia.mercadospot.models.Usuario;
 import com.safiraenergia.mercadospot.repository.IRolRepository;
 import com.safiraenergia.mercadospot.repository.IUsuarioRepository;
+import com.safiraenergia.mercadospot.security.CustomUserDetails;
+import com.safiraenergia.mercadospot.security.CustomUserDetailsService;
 import com.safiraenergia.mercadospot.security.JwtGenerador;
 import com.safiraenergia.mercadospot.services.user.IUserService;
 import lombok.extern.slf4j.Slf4j;
@@ -58,12 +60,12 @@ public class AuthServiceImpl implements IAuthService{
         );
         
         SecurityContextHolder.getContext().setAuthentication(authentication);
-        
+
+        // recuperamos el usuario desde el principal
+        CustomUserDetails principal = (CustomUserDetails) authentication.getPrincipal();
+        Usuario usuario = principal.getUser();
+
         String token = jwtGenerator.generateToken(authentication);
-        String refreshToken = jwtGenerator.generateRefreshToken(loginRequest.getUsername());
-        
-        Usuario usuario = usuarioRepository.findByUsername(loginRequest.getUsername())
-            .orElseThrow(() -> new RuntimeException("User not found"));
         
         LoginResponse response = LoginResponse.builder()
             .token(token)
@@ -77,7 +79,6 @@ public class AuthServiceImpl implements IAuthService{
             .build();
         
         log.info("User logged in successfully: {}", loginRequest.getUsername());
-        
         return response;
     }
     

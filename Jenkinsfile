@@ -2,17 +2,13 @@ pipeline {
     agent any
     
     environment {
-        // Variables desde Jenkins (no las pongas en el código)
         DOCKER_IMAGE = 'armonica21/etl-backend-mercado-spot'
-        PROJECT_ID = 'tu-proyecto-gcp'
-        SERVICE_NAME = 'etl-backend-mercado-spot'
-        REGION = 'us-central1'
     }
     
     stages {
         stage('Checkout') {
             steps {
-                git url: 'https://github.com/tu-usuario/Backend-ETL-Mercado-Spot.git',
+                git url: 'https://github.com/estebanArmonica/Backend-mercado-spot.git',
                     branch: 'main',
                     credentialsId: 'estebanArmonica'
             }
@@ -26,7 +22,7 @@ pipeline {
         
         stage('Test') {
             steps {
-                sh 'mvn test',
+                sh 'mvn test'
                 //junit 'target/surefire-reports/*.xml'
             }
         }
@@ -55,22 +51,11 @@ pipeline {
                 }
             }
         }
-        
-        stage('Deploy to Cloud Run') {
+
+        stage('Trigger Render Deploy') {
             steps {
-                withCredentials([file(credentialsId: 'gcp-key', variable: 'GCP_KEY')]) {
-                    sh '''
-                        gcloud auth activate-service-account --key-file=$GCP_KEY
-                        gcloud config set project ${PROJECT_ID}
-                        gcloud run deploy ${SERVICE_NAME} \
-                            --image ${DOCKER_IMAGE}:${BUILD_NUMBER} \
-                            --region ${REGION} \
-                            --platform managed \
-                            --allow-unauthenticated \
-                            --memory 1Gi \
-                            --timeout 3600 \
-                            --set-env-vars "SPRING_DATASOURCE_URL=${SPRING_DATASOURCE_URL},SPRING_DATASOURCE_USERNAME=${SPRING_DATASOURCE_USERNAME},SPRING_DATASOURCE_PASSWORD=${SPRING_DATASOURCE_PASSWORD},JWT_SECRET=${JWT_SECRET},JWT_EXPIRATION=${JWT_EXPIRATION}"
-                    '''
+                withCredentials([string(credentialsId: 'render-deploy-hook', variable: 'RENDER_HOOK_URL')]) {
+                    sh 'curl -fsS -X POST "$RENDER_HOOK_URL"'
                 }
             }
         }
