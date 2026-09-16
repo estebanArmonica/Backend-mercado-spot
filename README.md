@@ -470,3 +470,71 @@ Distribuido bajo la licencia MIT. Ver `LICENSE` para más información
 #
 
 ⭐ Si este proyecto te ha sido útil, no olvides darle una estrella en GitHub!
+
+
+version: '3.8'
+
+services:
+  # Base de datos MariaDB
+  mariadb:
+    image: mariadb:10.6
+    container_name: dolibarr-db
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpassword123
+      MYSQL_DATABASE: dolibarr
+      MYSQL_USER: dolibarr
+      MYSQL_PASSWORD: dolibarr123
+    volumes:
+      - ./docker/mariadb/data:/var/lib/mysql
+    ports:
+      - "3306:3306"
+    networks:
+      - dolibarr-network
+
+  # Dolibarr ERP
+  dolibarr:
+    image: dolibarr/dolibarr:17.0
+    container_name: dolibarr-app
+    restart: unless-stopped
+    depends_on:
+      - mariadb
+    environment:
+      # Configuración de la base de datos
+      DOLI_DB_HOST: mariadb
+      DOLI_DB_NAME: dolibarr
+      DOLI_DB_USER: dolibarr
+      DOLI_DB_PASSWORD: dolibarr123
+      DOLI_DB_ROOT_PASSWORD: rootpassword123
+      # Configuración de la aplicación
+      DOLI_ADMIN_LOGIN: admin
+      DOLI_ADMIN_PASSWORD: admin123
+      DOLI_URL_ROOT: http://localhost
+      DOLI_PHP_INI: "upload_max_filesize=50M post_max_size=50M memory_limit=256M"
+    volumes:
+      - ./docker/dolibarr/documents:/var/www/documents
+      - ./docker/dolibarr/custom:/var/www/html/custom
+    ports:
+      - "8080:80"
+    networks:
+      - dolibarr-network
+
+  # Nginx como proxy inverso
+  nginx:
+    image: nginx:alpine
+    container_name: dolibarr-nginx
+    restart: unless-stopped
+    depends_on:
+      - dolibarr
+    volumes:
+      - ./docker/nginx/conf.d:/etc/nginx/conf.d
+      - ./docker/dolibarr/custom:/var/www/html/custom
+    ports:
+      - "80:80"
+      - "443:443"
+    networks:
+      - dolibarr-network
+
+networks:
+  dolibarr-network:
+    driver: bridge
