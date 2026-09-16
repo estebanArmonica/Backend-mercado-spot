@@ -1,12 +1,6 @@
 package com.safiraenergia.mercadospot.security;
 
-import java.util.Set;
-import java.util.stream.Collectors;
-
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.security.core.GrantedAuthority;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
-import org.springframework.security.core.userdetails.User;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
@@ -30,28 +24,17 @@ public class CustomUserDetailsService implements UserDetailsService{
 
     @Override
     public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
-        Usuario user = userRepo.findByUsername(username)
+        Usuario user = userRepo.findByUsernameWithRoles(username)
                 .orElseThrow(() -> {
                     log.warn("User not found: {} ", username);
                     return new UsernameNotFoundException("User not found: " + username);
                 });
 
-        if(!user.getIsActive()){
+        if(!Boolean.TRUE.equals(user.getIsActive())){
             log.warn("User is disabled: {}", username);
             throw new UsernameNotFoundException("User is disabled: " + username);
         }
-
-        Set<GrantedAuthority> authorities = user.getRoles().stream()
-            .map(rol -> new SimpleGrantedAuthority(rol.getNombre()))
-            .collect(Collectors.toSet());
-
-        log.debug("User loaded successfully: {} with roles: {}", username, authorities);
-
-        return new User(
-            user.getUsername(),
-            user.getPassword(),
-            authorities
-        );
+        return new CustomUserDetails(user);
     }
     
 }
