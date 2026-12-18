@@ -13,12 +13,14 @@ import com.safiraenergia.mercadospot.exceptions.ETLException;
 import com.safiraenergia.mercadospot.exceptions.JobCancelledException;
 import com.safiraenergia.mercadospot.services.factura.IFacturaService;
 import com.safiraenergia.mercadospot.utils.ETLLogger;
+import com.safiraenergia.mercadospot.utils.JobLogStream;
 import com.safiraenergia.mercadospot.services.etl.IETLProcessorService;
 
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
+
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -29,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.stream.Collectors;
 
 /**
@@ -37,6 +40,7 @@ import java.util.stream.Collectors;
 */
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class ETLProcessorServiceImpl implements IETLProcessorService{
     
     private final ExtractorFactory extractorFactory;
@@ -44,6 +48,10 @@ public class ETLProcessorServiceImpl implements IETLProcessorService{
     private final DataLoader loader;
     private final IFacturaService facturaService;
     private final ETLLogger etlLogger;
+    private final JobLogStream jobLogStream;
+
+    @Qualifier("etlTaskExecutor")
+    private final Executor etlTaskExecutor;
 
     @Value("${etl.batch.size:100}")
     private int batchSize;
@@ -53,14 +61,6 @@ public class ETLProcessorServiceImpl implements IETLProcessorService{
     private final Map<String, CompletableFuture<ETLResultDTO>> jobFutureMap = new ConcurrentHashMap<>();
     private final Map<String, Boolean> jobCancellationFlags = new ConcurrentHashMap<>();
 
-    @Autowired
-    public ETLProcessorServiceImpl(ExtractorFactory extractorFactory, DataTransformer transformer, DataLoader loader, IFacturaService facturaService, ETLLogger etlLogger) {
-        this.extractorFactory = extractorFactory;
-        this.transformer = transformer;
-        this.loader = loader;
-        this.facturaService = facturaService;
-        this.etlLogger = etlLogger;
-    }
     
     @Override
     public CompletableFuture<ETLResultDTO> processExcelFile(MultipartFile file, String usuarioId, String jobId) {
@@ -81,13 +81,14 @@ public class ETLProcessorServiceImpl implements IETLProcessorService{
         initializeProgress(jobId, usuarioId, fileName);
         
         // Procesar asíncronamente con los bytes del archivo
-        return processExcelFileAsync(jobId, fileContent, contentType, fileName, usuarioId);
+        return CompletableFuture.supplyAsync(
+            () -> runJob(jobId, fileContent, contentType, fileName, usuarioId),
+            etlTaskExecutor
+        );
     }
 
-    @Async("etlTaskExecutor")
-    public CompletableFuture<ETLResultDTO> processExcelFileAsync(String jobId, byte[] fileContent, String contentType, String fileName, String usuarioId) {
+    private ETLResultDTO runJob(String jobId, byte[] fileContent, String contentType, String fileName, String usuarioId) {
         ETLProgressDTO progress = initializeProgress(jobId, usuarioId, fileName);
-        
         try {
             // 1. Validar archivo
             checkCancelled(jobId, progress);
@@ -126,34 +127,28 @@ public class ETLProcessorServiceImpl implements IETLProcessorService{
             LoadResult result = loadInBatches(facturas, progress, jobId);
             
             // 6. Completar proceso
-            ETLResultDTO finalResult = buildResult(jobId, progress, result);
             progress.setStatus(ETLStatus.COMPLETED);
             progress.setProgress(100);
+            ETLResultDTO finalResult = buildResult(jobId, progress, result);
             
             etlLogger.logSuccess(jobId, "ETL completado exitosamente", result.getInserted());
-            log.info("ETL job {} completed successfully. Inserted: {}, Errors: {}", 
-                     jobId, result.getInserted(), result.getErrors().size());
             
-            return CompletableFuture.completedFuture(finalResult);
+            return finalResult;
             
         } catch (JobCancelledException e) {
-            log.info("ETL job {} cancelado por el usuario", jobId);
             progress.setStatus(ETLStatus.CANCELLED);
             progress.setErrorMessage("Cancelado por el usuario");
-            jobProgressMap.put(jobId, progress);
             etlLogger.logWarning(jobId, "Job cancelado");
-            return CompletableFuture.completedFuture(createCancelledResult(jobId));
+            return createCancelledResult(jobId);
         } catch (Exception e) {
             log.error("ETL job {} failed", jobId, e);
             etlLogger.logError(jobId, "ETL job failed", e);
             progress.setStatus(ETLStatus.FAILED);
             progress.setErrorMessage(e.getMessage());
-            
-            ETLResultDTO errorResult = createErrorResult(jobId, e.getMessage());
-            
-            return CompletableFuture.completedFuture(errorResult);
+            return createErrorResult(jobId, e.getMessage());
         } finally {
             jobCancellationFlags.remove(jobId);
+            jobLogStream.complete(jobId);
         }
     }
 
@@ -330,7 +325,6 @@ public class ETLProcessorServiceImpl implements IETLProcessorService{
         List<String> errors = new java.util.ArrayList<>();
 
         for (int i = 0; i < total; i += batchSize) {
-            // 👇 CLAVE: verificar cancelación entre cada batch
             checkCancelled(jobId, progress);
 
             int end = Math.min(i + batchSize, total);

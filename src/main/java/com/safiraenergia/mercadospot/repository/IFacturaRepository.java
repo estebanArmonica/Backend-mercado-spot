@@ -49,4 +49,10 @@ public interface IFacturaRepository extends JpaRepository<Factura, Long>, JpaSpe
 
     @Query(value = "SELECT COUNT(f) > 0 FROM factura f WHERE f.folio = :folio AND f.periodo_id = :periodoId", nativeQuery = true)
     boolean existsByFolioAndPeriodoId(@Param("folio") int folio, @Param("periodoId") Long periodoId);
+
+    @Query(
+        "SELECT f FROM Factura f LEFT JOIN FETCH f.estados " +
+        "WHERE f.folio = :folio AND f.periodo.id = :periodoId"
+    )
+    List<Factura> findByFolioAndPeriodoConEstados(@Param("folio") Integer folio, @Param("periodoId") Long periodoId);
 }

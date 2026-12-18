@@ -9,6 +9,7 @@ target/
 *.log
 *.tmp
 .env
+.env*
 .env.local
 .idea/
 .vscode/

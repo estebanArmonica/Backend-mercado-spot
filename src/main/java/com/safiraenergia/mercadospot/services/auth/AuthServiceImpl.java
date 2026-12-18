@@ -8,7 +8,6 @@ import com.safiraenergia.mercadospot.models.Usuario;
 import com.safiraenergia.mercadospot.repository.IRolRepository;
 import com.safiraenergia.mercadospot.repository.IUsuarioRepository;
 import com.safiraenergia.mercadospot.security.CustomUserDetails;
-import com.safiraenergia.mercadospot.security.CustomUserDetailsService;
 import com.safiraenergia.mercadospot.security.JwtGenerador;
 import com.safiraenergia.mercadospot.services.user.IUserService;
 import lombok.extern.slf4j.Slf4j;

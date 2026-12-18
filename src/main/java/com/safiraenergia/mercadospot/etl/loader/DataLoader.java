@@ -5,6 +5,8 @@ import com.safiraenergia.mercadospot.etl.loader.service.ETLTransactionService;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -18,6 +20,7 @@ public class DataLoader {
     @Autowired
     private ETLTransactionService transactionService;
 
+    @Transactional(propagation = Propagation.REQUIRES_NEW, rollbackFor = Exception.class)
     public LoadResult load(List<FacturaDTO> facturas) {
         if (facturas == null || facturas.isEmpty()) {
             log.warn("No hay facturas para cargar");
@@ -26,6 +29,7 @@ public class DataLoader {
         
         int totalInserted = 0;
         int totalSkipped = 0;
+        int totalUpdated = 0;
         List<String> allErrors = new ArrayList<>();
         
         // 🔥 Batch size ajustado para evitar timeout
@@ -68,6 +72,6 @@ public class DataLoader {
         log.info("Carga completada en {} ms - Insertados: {}, Saltados: {}, Errores: {}", 
             duration, totalInserted, totalSkipped, allErrors.size());
         
-        return new LoadResult(totalInserted, 0, totalSkipped, allErrors);
+        return new LoadResult(totalInserted, totalUpdated, totalSkipped, allErrors);
     }
 }

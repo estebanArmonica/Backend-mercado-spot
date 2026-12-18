@@ -1,42 +1,32 @@
-# creamos el build
-FROM maven:3.9.6-eclipse-temurin-17 AS build
-
-# Establecer directorio de trabajo
+# =======================================================
+# Creamos el Build
+# =======================================================
+FROM maven:3.9-eclipse-temurin-17 AS build
 WORKDIR /app
 
-# Copiar pom.xml y descargar dependencias (capa cacheada)
 COPY pom.xml .
-RUN mvn dependency:go-offline -B
+RUN --mount=type=cache,target=/root/.m2 mvn -B -q dependency:go-offline
 
-# Copiar código fuente
 COPY src ./src
+RUN --mount=type=cache,target=/root/.m2 mvn -B -q package -DskipTests
 
-# Empaquetar la aplicación (saltando tests para build más rápido)
-RUN mvn clean package -DskipTests
-
-# creamos el runtime
+# =======================================================
+# Realizamos el runtime
+# =======================================================
 FROM eclipse-temurin:17-jre-alpine
 
-# Instalar curl para healthchecks
-RUN apk add --no-cache curl
+RUN addgroup -S spring && adduser -S spring -G spring \
+    && mkdir -p /app/logs && chown spring:spring /app/logs
 
-# Crear usuario no root para seguridad
-RUN addgroup -S spring && adduser -S spring -G spring
-
-# Establecer el directorio de trabajo
 WORKDIR /app
+COPY --from=build --chown=spring:spring /app/target/*.jar app.jar
 
-# Crear directorio para logs
-RUN mkdir -p /app/logs && chown -R spring:spring /app/logs
-
-# Copiar el JAR desde la etapa de build
-COPY --from=build /app/target/*.jar app.jar
-
-# Cambiar a usuario no root
 USER spring
-
-# Exponer el puerto
 EXPOSE 8095
 
-# Comando de inicio
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75 -XX:+UseSerialGC"
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=40s --retries=3 \
+  CMD wget -qO- http://localhost:8095/actuator/health || exit 1
+
 ENTRYPOINT ["java", "-jar", "app.jar"]

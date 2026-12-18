@@ -8,7 +8,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import org.apache.poi.ss.usermodel.DateUtil;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -45,6 +47,7 @@ public class DataTransformer {
         List<FacturaDTO> facturas = new ArrayList<>();
         int errorCount = 0;
         int skipCount = 0;
+        Map<String, Integer> omitidas = new TreeMap<>();
 
         if (rowData == null || rowData.isEmpty()) {
             log.warn("No data to transform");
@@ -60,6 +63,7 @@ public class DataTransformer {
 
         for (int i = 0; i < rowData.size(); i++) {
             Map<String, Object> row = rowData.get(i);
+            String estado = getStringValueFromRow(row, "Estado de Pago", "Estado", "estado");
             try {
                 String tipoEntidad = (String) row.get("_tipoEntidad");
                 if(tipoEntidad == null || tipoEntidad.trim().isEmpty()) {
@@ -89,7 +93,6 @@ public class DataTransformer {
                 String rutEntidad = getStringValueFromRow(row,"RUT Acreedor", "RUT Deudor", "RUT Entidad", "Rut", "RUT", "rut_entidad");
                 String nomEntidad = getStringValueFromRow(row,"Nemotecnico Acreedor", "Nemotecnico Deudor", "Nombre Entidad", "Nombre", "Entidad", "nomentidad");
                 String glosa = getStringValueFromRow(row,"GLOSA", "Glosa", "glosa");
-                String estado = getStringValueFromRow(row,"Estado de Pago", "Estado", "estado");
 
                 // log de las filas encontradas
                 if(i < 5) {
@@ -148,21 +151,28 @@ public class DataTransformer {
                 // 🔥 Construir y validar DTO
                 FacturaDTO dto = builder.build();
 
-                // Validamos el DTO con logs detallados
-                if (validateDtoWithLogs(dto, i)) {
+                String motivo = validateDtoWithLogs(dto, i);
+                if (motivo == null) {
                     facturas.add(dto);
                 } else {
-                    log.warn("Fila {} - DTO inválido", i);
+                    omitidas.merge(motivo + " [estado=" + estado + "]", 1, Integer::sum);   // NUEVO
                     skipCount++;
                 }
-
             } catch (Exception e) {
                 errorCount++;
+                omitidas.merge("error " + e.getClass().getSimpleName() + " [estado=" + estado + "]", 1, Integer::sum);   // NUEVO
                 if (errorCount <= 10) {
                     etlLogger.logError(jobId, "Error transforming row " + i, e);
                 }
             }
         }
+
+        Map<String, Long> porEstado = facturas.stream()
+        .collect(
+            Collectors.groupingBy(f -> String.valueOf(f.getEstado()), Collectors.counting())
+        );
+        etlLogger.logInfo(jobId, "Estados en el archivo: " + porEstado);
+        etlLogger.logInfo(jobId, "Motivos de omisión: " + omitidas);
 
         etlLogger.logInfo(jobId, "Transformation completed - Success: " + facturas.size() +
                 ", Errors: " + errorCount + ", Skipped: " + skipCount);
@@ -170,44 +180,15 @@ public class DataTransformer {
     }
 
     // metodo de la validacion con logs
-    private boolean validateDtoWithLogs(FacturaDTO dto, int rowIndex) {
-        if (dto == null) {
-            log.warn("Fila {} - DTO es null", rowIndex);
-            return false;
-        }
-        
-        if (dto.getFolio() == null || dto.getFolio() <= 0) {
-            log.warn("Fila {} - Folio inválido: {}", rowIndex, dto.getFolio());
-            return false;
-        }
-        
-        if (dto.getPeriodo() == null) {
-            log.warn("Fila {} - Periodo null para folio: {}", rowIndex, dto.getFolio());
-            return false;
-        }
-        
-        if (dto.getGlosa() == null || dto.getGlosa().trim().isEmpty()) {
-            log.warn("Fila {} - Glosa vacía para folio: {}", rowIndex, dto.getFolio());
-            return false;
-        }
-        
-        if (dto.getRutEntidad() == null || dto.getRutEntidad().trim().isEmpty()) {
-            log.warn("Fila {} - RUT vacío para folio: {}", rowIndex, dto.getFolio());
-            return false;
-        }
-        
-        if (dto.getNomEntidad() == null || dto.getNomEntidad().trim().isEmpty()) {
-            log.warn("Fila {} - Nombre entidad vacío para folio: {}", rowIndex, dto.getFolio());
-            return false;
-        }
-        
-        if (dto.getMontoNeto() == null || dto.getMontoNeto() <= 0) {
-            log.warn("Fila {} - montoNeto inválido para folio: {} (valor: {})", 
-                rowIndex, dto.getFolio(), dto.getMontoNeto());
-            return false;
-        }
-
-        return true;
+    private String validateDtoWithLogs(FacturaDTO dto, int rowIndex) {
+        if (dto == null) return "dto nulo";
+        if (dto.getFolio() == null || dto.getFolio() <= 0) return "folio inválido";
+        if (dto.getPeriodo() == null) return "periodo nulo";
+        if (dto.getGlosa() == null || dto.getGlosa().trim().isEmpty()) return "glosa vacía";
+        if (dto.getRutEntidad() == null || dto.getRutEntidad().trim().isEmpty()) return "RUT vacío";
+        if (dto.getNomEntidad() == null || dto.getNomEntidad().trim().isEmpty()) return "nombre de entidad vacío";
+        if (dto.getMontoNeto() == null || dto.getMontoNeto() <= 0) return "monto neto <= 0";
+        return null;
     }
 
     // 🔥 Métodos auxiliares

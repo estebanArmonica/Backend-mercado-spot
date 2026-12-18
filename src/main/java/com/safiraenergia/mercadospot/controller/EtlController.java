@@ -1,14 +1,9 @@
 package com.safiraenergia.mercadospot.controller;
 
-import java.io.IOException;
 import java.security.Principal;
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -24,10 +19,9 @@ import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import com.safiraenergia.mercadospot.dto.etl.ETLProgressDTO;
-import com.safiraenergia.mercadospot.dto.etl.ETLResultDTO;
-import com.safiraenergia.mercadospot.enums.ETLStatus;
 import com.safiraenergia.mercadospot.services.etl.IETLProcessorService;
 import com.safiraenergia.mercadospot.utils.ETLLogger;
+import com.safiraenergia.mercadospot.utils.JobLogStream;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -45,12 +39,7 @@ public class EtlController {
 
     private final IETLProcessorService etlProcessorService;
     private final ETLLogger etlLogger;
-
-    // para almacenar emitters activos por jobId (esto ayuda al SSE)
-    private final Map<String, SseEmitter> emitters = new ConcurrentHashMap<>();
-
-    // almacenamos los logs usando el jobId
-    private final Map<String, StringBuilder> jobLogs = new ConcurrentHashMap<>();
+    private final JobLogStream jobLogStream;
 
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(
@@ -63,46 +52,18 @@ public class EtlController {
             @ApiResponse(responseCode = "401", description = "No Autorizado"),
         }
     )
-    public ResponseEntity<Map<String, String>> uploadExcel(@Parameter(description = "Archivo Excel a procesar", required = true) @RequestParam("file") MultipartFile file, Principal principal){
-        
-        log.info("Recibida solicitud de carga ETL de usuario: {}", principal.getName());
+    public ResponseEntity<Map<String, String>> uploadExcel(@RequestParam("file") MultipartFile file, Principal principal) {
+        String jobId = UUID.randomUUID().toString();
+        etlLogger.logInfo(jobId, "Iniciando proceso ETL - Archivo: " + file.getOriginalFilename()
+                + " (" + file.getSize() / 1024 + " KB)");
 
-        // Generamos el jobId antes de poder realizar el proceso de ETL
-        String jobId = UUID.randomUUID().toString(); // generamos un jobId de Sring de forma random para cada Job de trabajo
+        etlProcessorService.processExcelFile(file, principal.getName(), jobId);
 
-        // inicializamos los logs para este job
-        jobLogs.put(jobId, new StringBuilder());
-        addLogToJob(jobId, "INFO", " Iniciando proceso ETL");
-        addLogToJob(jobId, "INFO", " Archivo: " + file.getOriginalFilename());
-        addLogToJob(jobId, "INFO", " Tamaño: " + (file.getSize() / 1024) + " KB");
-        addLogToJob(jobId, "INFO", "Job ID: " + jobId);
-
-        CompletableFuture<ETLResultDTO> future = etlProcessorService.processExcelFile(file, principal.getName(), jobId);
-
-        // procesamos el resultado cuando termine
-        future.thenAccept(result -> {
-            if (result.getStatus() == ETLStatus.COMPLETED) {
-                addLogToJob(jobId, "SUCCESS", "ETL completado exitosamente");
-                addLogToJob(jobId, "INFO", "Registros insertados: " + result.getTotalRecordsLoaded());
-                addLogToJob(jobId, "INFO", "Tiempo total: " + result.getEndTime() + " ms");
-            } else {
-                addLogToJob(jobId, "ERROR", "ETL falló: " + result.getErrorMessage());
-            }
-
-            // cerramos el emitters cuando termine
-            closeEmitter(jobId);
-        }).exceptionally(ex -> {
-            addLogToJob(jobId, "ERROR", "❌ Error inesperado: " + ex.getMessage());
-            closeEmitter(jobId);
-            return null;
-        });
-
-        Map<String, String> response = new HashMap<>();
-        response.put("message", "Archivo recibido. Procesamiento iniciado");
-        response.put("status", "PROCESSING");
-        response.put("jobId", jobId);
-
-        return ResponseEntity.accepted().body(response);
+        return ResponseEntity.accepted().body(Map.of(
+                "message", "Archivo recibido. Procesamiento iniciado",
+                "status", "PROCESSING",
+                "jobId", jobId)
+        );
     }
 
     @GetMapping("/progress/{jobId}")
@@ -130,54 +91,14 @@ public class EtlController {
         return ResponseEntity.ok(progress);
     }
 
-    @GetMapping("/logs/{jobId}")
+    @GetMapping(value = "/logs/{jobId}", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     @Operation(
         summary = "Stream de logs en tiempo real",
         description = "Mantiene una conexión abierta para enviar logs en tiempo real del proceso ETL",
         tags = {"ETL"}
     )
     public SseEmitter streamLogs(@PathVariable String jobId) {
-        log.info("Cliente conectado para logs del job: {}", jobId);
-
-        SseEmitter emitter = new SseEmitter(600000L); // 10 minutos del timeout
-
-        // guardamos el emitter
-        emitters.put(jobId, emitter);
-
-        // enviamos los logs existentes
-        StringBuilder existingLogs = jobLogs.get(jobId);
-        if(existingLogs != null && existingLogs.length() > 0) {
-            try {
-                for (String line : existingLogs.toString().split("\n")) {
-                    if (!line.trim().isEmpty()) {
-                        emitter.send(SseEmitter.event()
-                            .name("log")
-                            .data(line));
-                    }
-                }
-            } catch (IOException e) {
-                log.error("Error enviando logs existentes", e);
-            }
-        }
-
-        // manejamos eventos
-        emitter.onCompletion(() -> {
-            log.info("Cliente desconectado del job: {}", jobId);
-            emitters.remove(jobId);
-        });
-
-        emitter.onTimeout(() -> {
-            log.warn("Timeout en conexión de logs para job: {}", jobId);
-            emitters.remove(jobId);
-            emitter.complete();
-        });
-        
-        emitter.onError((ex) -> {
-            log.error("Error en conexión de logs para job: {}", jobId, ex);
-            emitters.remove(jobId);
-        });
-
-        return emitter;
+        return jobLogStream.subscribe(jobId);
     }
 
     @DeleteMapping("/cancel/{jobId}")
@@ -205,60 +126,12 @@ public class EtlController {
 
         Map<String, String> response = new HashMap<>();
         if(cancelled) {
-            addLogToJob(jobId, "WARNING", "Proceso cancelado por el usuario");
+            etlLogger.logWarning(jobId, "Proceso cancelado por el usuario");
             response.put("message", "Trabajo cancelado exitosamente");
             return ResponseEntity.ok(response);
         } else {
             response.put("message", "No se pudo cancelar el trabajo o no existe");
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(response);
-        }
-    }
-
-    // metodos para agregar logs y notificar a los clientes
-    public void addLogToJob(String jobId, String level, String message) {
-        String timestamp = LocalDateTime.now()
-            .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS"));
-        
-        String logLine = String.format("[%s] [%s] %s", timestamp, level, message);
-
-        // guardamos en la memoria
-        StringBuilder logs = jobLogs.computeIfAbsent(jobId, k -> new StringBuilder());
-        logs.append(logLine).append("\n");
-
-        // Notificamos a los clientes conectados
-        SseEmitter emitter = emitters.get(jobId);
-        if (emitter != null) {
-            try {
-                emitter.send(SseEmitter.event()
-                    .name("log")
-                    .data(logLine));
-            } catch (IOException e) {
-                log.warn("Error enviando log a cliente: {}", e.getMessage());
-                emitters.remove(jobId);
-            }
-        }
-
-        // agregamos un switch case para guiardar en archivo
-        switch (level) {
-            case "ERROR":
-                etlLogger.logError(jobId, message, null);
-                break;
-            case "SUCCESS":
-                etlLogger.logSuccess(jobId, message, 0);
-                break;
-            case "WARNING":
-                etlLogger.logWarning(jobId, message);
-                break;
-            default:
-                etlLogger.logInfo(jobId, message);
-                break;
-        }
-    }
-
-    private void closeEmitter(String jobId) {
-        SseEmitter emitter = emitters.remove(jobId);
-        if(emitter != null) {
-            emitter.complete();
         }
     }
 }

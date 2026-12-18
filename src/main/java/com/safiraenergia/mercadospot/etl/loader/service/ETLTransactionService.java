@@ -8,6 +8,7 @@ import org.springframework.transaction.annotation.Transactional;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import java.sql.Date;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
@@ -63,10 +64,13 @@ public class ETLTransactionService {
     private int processedCount = 0;
     private static final int CACHE_CLEANUP_THRESHOLD = 500;
 
+    private static final String ESTADO_POR_DEFECTO = "PENDIENTE";
+
     @Transactional(rollbackFor = Exception.class, timeout = 120)
     public LoadResult processBatch(List<FacturaDTO> facturas) {
         int inserted = 0;
         int skipped = 0;
+        int updated = 0;
         List<String> errors = new ArrayList<>();
 
         // Log de las primeras facturas para el debug
@@ -79,7 +83,6 @@ public class ETLTransactionService {
         }
         
         // Obtener o crear estado y tipo entidad UNA SOLA VEZ
-        Estado estadoPendiente = getOrCreateEstado("PENDIENTE");
         
         for (FacturaDTO dto : facturas) {
             try {
@@ -88,15 +91,16 @@ public class ETLTransactionService {
                     errors.add("Invalid DTO data for folio: " + dto.getFolio());
                     continue;
                 }
-
+                
                 // Obtenemos le tipo de entidad con DTO
                 String tipoEntidadStr = dto.getTipoEntidad();
                 if(tipoEntidadStr == null || tipoEntidadStr.trim().isEmpty()) {
                     tipoEntidadStr = "DEUDOR"; // Valor por defecto
                 }
-
+                
                 // Obtenemos el tipo de entidad
                 TipoEntidad tipoEntidad = getOrCreateTipoEntidad(tipoEntidadStr.toUpperCase());
+                Estado estado = getOrCreateEstado(normalizedEstado(dto.getEstado()));
                 
                 if (dto.getMontoTotal() == null || dto.getMontoTotal() == 0) {
                     Double montoNeto = dto.getMontoNeto();
@@ -112,10 +116,19 @@ public class ETLTransactionService {
                 Periodo periodo = getOrCreatePeriodo(dto.getPeriodo());
                 int folioInt = dto.getFolio().intValue();
                 
-                long count = facturaRepo.countByFolioAndPeriodo(folioInt, periodo.getId());
-                if (count > 0) {
-                    log.debug("Factura with folio {} already exists", dto.getFolio());
-                    skipped++;
+                List<Factura> existentes = facturaRepo.findByFolioAndPeriodoConEstados(folioInt, periodo.getId());
+                if(!existentes.isEmpty()){
+                    Factura existente = existentes.get(0);
+                    boolean mismoEstado = existente.getEstados().stream()
+                        .anyMatch(e -> e.getDescripcion().equals(estado.getDescripcion()));
+                    
+                    if(mismoEstado){
+                        skipped++;
+                    } else {
+                        existente.getEstados().clear();;
+                        existente.getEstados().add(estado);
+                        updated++;
+                    }
                     continue;
                 }
                 
@@ -137,7 +150,7 @@ public class ETLTransactionService {
                     .build();
                 
                 // 🔥 Agregar estado (asegurar que está gestionado)
-                factura.getEstados().add(estadoPendiente);
+                factura.getEstados().add(estado);
                 
                 // 🔥 Guardar usando persist
                 entityManager.merge(factura);
@@ -158,7 +171,7 @@ public class ETLTransactionService {
         }
         
         entityManager.flush();
-        return new LoadResult(inserted, 0, skipped, errors);
+        return new LoadResult(inserted, updated, skipped, errors);
     }
 
     // metodos privados
@@ -319,5 +332,23 @@ public class ETLTransactionService {
         // Limpiar el EntityManager
         entityManager.flush();
         entityManager.clear();
+    }
+
+    private String normalizedEstado(String raw) {
+        if(raw == null || raw.isBlank()) {
+            return ESTADO_POR_DEFECTO;
+        }
+        String n = Normalizer.normalize(raw.trim(), Normalizer.Form.NFD)
+            .replaceAll("\\p{M}", "")
+        .toUpperCase();
+
+        return switch(n) {
+            case "PAGADO", "PAGADA", "PAGO", "Pagado", "Pagada" -> "PAGADO";
+            case "PENDIENTE", "Pendiente" -> "PENDIENTE";
+            default -> {
+                log.warn("Estados desconocidos en archivo: '{}'", raw);
+                yield n;
+            }
+        };
     }
 }
